@@ -53,7 +53,7 @@
   },
   "dependencies": {
     "@fal-ai/client": "1.9.4",
-    "@modelcontextprotocol/sdk": "1.27.1",
+    "@modelcontextprotocol/sdk": "1.32.2",
     "commander": "13.1.0"
   },
   "devDependencies": {
