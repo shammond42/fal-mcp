@@ -156,3 +156,53 @@ test("downloadFile refuses a disallowed destination before fetching", async () =
     delete process.env.FAL_OUTPUT_DIR;
   }
 });
+
+// ── Client roots ──
+
+import { pathToFileURL } from "node:url";
+
+test("client roots are ignored unless FAL_ALLOW_CLIENT_ROOTS is on", async () => {
+  paths.setClientRoots([pathToFileURL(outside).href]);
+  try {
+    await refuses(path.join(outside, "secret.txt"));
+    const on = { ...env, FAL_ALLOW_CLIENT_ROOTS: "1" };
+    const p = path.join(outside, "secret.txt");
+    assert.equal(await paths.assertPathAllowed(p, "read", on), p);
+    assert.equal(await paths.assertPathAllowed(path.join(outside, "texture.png"), "write", on), path.join(outside, "texture.png"));
+    // Still confined: a client root does not open its siblings.
+    await refuses(path.join(tmp, "allowed-evil", "file.txt"), "read", on);
+  } finally {
+    paths.setClientRoots([]);
+  }
+});
+
+test("replacing the client roots drops the old ones", async () => {
+  const on = { ...env, FAL_ALLOW_CLIENT_ROOTS: "true" };
+  paths.setClientRoots([pathToFileURL(outside).href]);
+  paths.setClientRoots([]);
+  await refuses(path.join(outside, "secret.txt"), "read", on);
+});
+
+test("client roots that are not local folders, or are too broad, are rejected", () => {
+  const fsRoot = path.parse(os.homedir()).root;
+  const result = paths.sanitizeClientRoots([
+    pathToFileURL(outside).href,
+    pathToFileURL(outside).href, // duplicate
+    "https://example.com/project",
+    "relative/path",
+    pathToFileURL(fsRoot).href,
+    pathToFileURL(os.homedir()).href,
+  ]);
+  assert.deepEqual(result.accepted, [outside]);
+  assert.equal(result.rejected.length, 4);
+  assert.ok(result.rejected.includes(os.homedir()));
+});
+
+test("the refusal message mentions client roots only when they are off", async () => {
+  const p = path.join(outside, "secret.txt");
+  await assert.rejects(paths.assertPathAllowed(p, "read", env), /FAL_ALLOW_CLIENT_ROOTS=1/);
+  await assert.rejects(
+    paths.assertPathAllowed(path.join(tmp, "allowed-evil", "file.txt"), "read", { ...env, FAL_ALLOW_CLIENT_ROOTS: "1" }),
+    (err) => !/FAL_ALLOW_CLIENT_ROOTS/.test(err.message)
+  );
+});

@@ -4,6 +4,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import {
   CallToolRequestSchema,
   ListToolsRequestSchema,
+  RootsListChangedNotificationSchema,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   fal,
@@ -15,8 +16,10 @@ import {
 } from "./core";
 import {
   assertPathAllowed,
+  clientRootsEnabled,
   enablePathRestrictions,
   getAllowedRoots,
+  setClientRoots,
 } from "./paths";
 import {
   SpendTracker,
@@ -465,6 +468,7 @@ function createServer(): Server {
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {
     const { name, arguments: args } = request.params;
+    if (clientRootsEnabled()) await (rootsLoad ?? loadClientRoots(server));
     try {
       const text = await handleTool(name, args || {});
       return { content: [{ type: "text", text }] };
@@ -478,6 +482,47 @@ function createServer(): Server {
   });
 
   return server;
+}
+
+// ── Client roots ──
+
+// Ask the client which folders it is working in and allow those for this
+// session. Opt-in (FAL_ALLOW_CLIENT_ROOTS), and only for clients that support it.
+async function refreshClientRoots(server: Server): Promise<void> {
+  if (!clientRootsEnabled()) return;
+  if (!server.getClientCapabilities()?.roots) {
+    console.error("[fal] Client does not report workspace roots; none added.");
+    return;
+  }
+  try {
+    const { roots } = await server.listRoots();
+    const { accepted, rejected } = setClientRoots(roots.map((r) => r.uri));
+    console.error("[fal] Client roots allowed:", accepted.join(", ") || "(none)");
+    if (rejected.length) {
+      console.error("[fal] Client roots ignored (not a local folder, or too broad):", rejected.join(", "));
+    }
+  } catch (err: any) {
+    console.error("[fal] Could not read client roots:", err?.message || err);
+  }
+}
+
+// The most recent roots lookup. Tool calls wait for it, so a request that
+// arrives straight after connecting is not refused for a folder still loading.
+let rootsLoad: Promise<void> | null = null;
+
+function loadClientRoots(server: Server): Promise<void> {
+  rootsLoad = refreshClientRoots(server);
+  return rootsLoad;
+}
+
+function watchClientRoots(server: Server): void {
+  if (!clientRootsEnabled()) return;
+  server.oninitialized = () => {
+    void loadClientRoots(server);
+  };
+  server.setNotificationHandler(RootsListChangedNotificationSchema, async () => {
+    await loadClientRoots(server);
+  });
 }
 
 // ── Transport setup ──
@@ -497,6 +542,8 @@ async function main() {
   );
 
   const server = createServer();
+  watchClientRoots(server);
+  console.error("[fal] Client workspace roots:", clientRootsEnabled() ? "allowed" : "not used");
   console.error("[fal] Server created, connecting stdio transport...");
   const transport = new StdioServerTransport();
   await server.connect(transport);

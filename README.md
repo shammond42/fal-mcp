@@ -187,6 +187,7 @@ These are automatically loaded by Claude when the MCP server is active.
 | `FAL_KEY` | fal.ai API key (also accepts `FAL_AI_API_KEY`) | required |
 | `FAL_OUTPUT_DIR` | Directory for auto-saved outputs | `~/Downloads` |
 | `FAL_ALLOWED_DIRS` | Extra folders the MCP server may read from and write to | none |
+| `FAL_ALLOW_CLIENT_ROOTS` | Set to `1` to also allow the folders the MCP client reports as its workspace | off |
 | `FAL_SPEND_CHECKIN_USD` | Pause for a check-in each time the month's estimated spend reaches a multiple of this amount (`0` turns check-ins off) | `5` |
 | `FAL_SPEND_LEDGER` | File where the MCP server records estimated spend | `~/.config/fal-mcp/spend-ledger.jsonl` |
 | `FAL_SPEND_REPORT` | Markdown file to rewrite with a spend report after each paid call (must be inside an allowed folder) | not written |
@@ -197,6 +198,7 @@ The MCP server is driven by a model, so it only reads and writes local files ins
 
 - every folder listed in `FAL_ALLOWED_DIRS` (absolute paths; separate several with `:` on macOS/Linux or `;` on Windows)
 - the auto-save folder (`FAL_OUTPUT_DIR`, or `~/Downloads` when unset)
+- the client's workspace folders, if you turn on `FAL_ALLOW_CLIENT_ROOTS` (see below)
 
 Anything else is refused: `fal_upload` will not read the file, and a save path outside these folders is rejected before the model runs, so nothing is billed. Paths must be absolute, and symlinks are resolved before checking, so a link inside an allowed folder cannot be used to reach outside it.
 
@@ -207,6 +209,12 @@ Anything else is refused: `fal_upload` will not read the file, and a save path o
   "FAL_ALLOWED_DIRS": "/Users/you/Pictures/fal:/Users/you/Documents/references"
 }
 ```
+
+### Client workspace roots
+
+Some MCP clients tell a server which folders they are working in ("roots"). A coding agent opened in a project typically reports that project's folder. Set `FAL_ALLOW_CLIENT_ROOTS=1` and the server allows those folders for the session, so a project can save outputs into itself and use its own files as references without being listed in `FAL_ALLOWED_DIRS`.
+
+This is off by default because it trusts whatever the client reports. Two safeguards apply even when it is on: only local folders are accepted, and the filesystem root and your home folder itself are ignored as too broad. If the client changes its roots, the server follows. A client that does not report roots gets nothing extra.
 
 The CLI is not restricted; it runs with the permissions of whoever types the command.
 
