@@ -11,7 +11,7 @@ Run any fal.ai model from the terminal or through an MCP server. Dynamic model d
 - **Dynamic model discovery** — search fal.ai's full catalog in real-time, no code updates needed when new models launch
 - **CLI with shortcuts** — `generate`, `edit`, `video`, `upscale` commands with friendly flags
 - **Generic commands** — `run`, `submit`, `status`, `result`, `cancel` work with any model using raw JSON
-- **MCP server** — 7 tools for Claude Desktop, Claude Code, Claude CoWork, Cursor, and other MCP clients
+- **MCP server** — 9 tools for Claude Desktop, Claude Code, Claude CoWork, Cursor, and other MCP clients
 - **MCPB package** — one-click install for Claude CoWork users
 - **Companion skills** — detailed prompting guides for Kling 3.0, Seedance 2.0, and Nano Banana 2
 - **Auto-save** — outputs auto-download to your Downloads folder (or `FAL_OUTPUT_DIR`)
@@ -107,6 +107,8 @@ fal upscale --image photo.jpg --scale 4 -o photo-4x.png
 | `fal_result` | Get completed job output |
 | `fal_cancel` | Cancel a queued job |
 | `fal_upload` | Upload local file to fal CDN |
+| `fal_estimate_cost` | Estimate what a request would cost, without running it |
+| `fal_spend_summary` | Show this month's estimated spend and past monthly totals |
 
 ## CLI Commands
 
@@ -185,6 +187,9 @@ These are automatically loaded by Claude when the MCP server is active.
 | `FAL_KEY` | fal.ai API key (also accepts `FAL_AI_API_KEY`) | required |
 | `FAL_OUTPUT_DIR` | Directory for auto-saved outputs | `~/Downloads` |
 | `FAL_ALLOWED_DIRS` | Extra folders the MCP server may read from and write to | none |
+| `FAL_SPEND_CHECKIN_USD` | Pause for a check-in each time the month's estimated spend reaches a multiple of this amount (`0` turns check-ins off) | `5` |
+| `FAL_SPEND_LEDGER` | File where the MCP server records estimated spend | `~/.config/fal-mcp/spend-ledger.jsonl` |
+| `FAL_SPEND_REPORT` | Markdown file to rewrite with a spend report after each paid call (must be inside an allowed folder) | not written |
 
 ## Local File Access (MCP Server)
 
@@ -204,6 +209,22 @@ Anything else is refused: `fal_upload` will not read the file, and a save path o
 ```
 
 The CLI is not restricted; it runs with the permissions of whoever types the command.
+
+## Spend Tracking and Check-ins (MCP Server)
+
+The MCP server estimates the cost of every paid call before it runs, using fal's pricing API, and keeps a ledger of what has been spent.
+
+**Check-ins.** There is no hard cap. Instead, whenever a request would take the month's estimated total to or past the next multiple of `FAL_SPEND_CHECKIN_USD` ($5 by default), the server holds the request and returns a question for the user:
+
+> After this $9.00 generation you will have spent $26.32 this month. Do you want to proceed?
+
+Nothing is submitted or charged at that point. The reply includes a one-time code; the assistant asks the user, and if they agree it resends the same request with `spend_confirmation` set to that code. A code works once, only for the request it was issued for, and expires after 15 minutes. A request whose cost cannot be estimated always asks first.
+
+**Ledger.** Each paid call is appended to `FAL_SPEND_LEDGER` as one JSON line. Synchronous calls are recorded when they succeed. Async jobs are recorded when fal accepts them, and reversed if they are cancelled with `fal_cancel`. Totals reset at the start of each calendar month (local time); earlier months are kept.
+
+**Report.** Set `FAL_SPEND_REPORT` to a Markdown file inside an allowed folder and the server rewrites it after each paid call with the current month's detail and a table of monthly totals.
+
+**Limits.** Amounts are estimates from list prices, not invoices: image models are close to exact, video is approximate. Only calls made through this MCP server are counted; the CLI and anything run elsewhere on the same fal account are not.
 
 ## Development
 

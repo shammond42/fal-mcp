@@ -18,6 +18,13 @@ import {
   enablePathRestrictions,
   getAllowedRoots,
 } from "./paths";
+import {
+  SpendTracker,
+  crossesLine,
+  getLedgerPath,
+  usd,
+  type Estimate,
+} from "./spend";
 
 console.error("[fal] Loading MCP server module...");
 
@@ -27,7 +34,7 @@ const TOOLS = [
   {
     name: "fal_submit",
     description:
-      "Submit an async job to any fal.ai model. IMPORTANT: Do NOT guess model IDs — they are not intuitive (e.g. Seedance 2.0 is \"bytedance/seedance-2.0/image-to-video\", not \"fal-ai/seedance-2.0\"). If you are not 100% certain of the exact endpoint ID, call fal_search_models first to find it. Input must be a JSON string matching the target model's API schema. Returns a request_id for tracking with fal_status and fal_result. Recommended for video generation and any job taking >30 seconds.",
+      "Submit an async job to any fal.ai model. Costs are estimated before submitting; if the reply says SPEND CHECK-IN REQUIRED, ask the user before resending. IMPORTANT: Do NOT guess model IDs — they are not intuitive (e.g. Seedance 2.0 is \"bytedance/seedance-2.0/image-to-video\", not \"fal-ai/seedance-2.0\"). If you are not 100% certain of the exact endpoint ID, call fal_search_models first to find it. Input must be a JSON string matching the target model's API schema. Returns a request_id for tracking with fal_status and fal_result. Recommended for video generation and any job taking >30 seconds.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -49,6 +56,11 @@ const TOOLS = [
           description:
             "Absolute path to save the first output file (only with wait: true). Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
         },
+        spend_confirmation: {
+          type: "string",
+          description:
+            "One-time code from a spend check-in. Only set this after the user has agreed to the check-in question for this exact request. Never set it on your own initiative.",
+        },
       },
       required: ["model_id", "input"],
     },
@@ -56,7 +68,7 @@ const TOOLS = [
   {
     name: "fal_run",
     description:
-      "Run any fal.ai model synchronously. Best for fast operations like image generation or upscaling. For video generation, prefer fal_submit (async) to avoid timeouts. IMPORTANT: Do NOT guess model IDs. If unsure of the exact endpoint ID, call fal_search_models first — model IDs are vendor-specific paths, not simple names.",
+      "Run any fal.ai model synchronously. Best for fast operations like image generation or upscaling. For video generation, prefer fal_submit (async) to avoid timeouts. Costs are estimated before running; if the reply says SPEND CHECK-IN REQUIRED, ask the user before resending. IMPORTANT: Do NOT guess model IDs. If unsure of the exact endpoint ID, call fal_search_models first — model IDs are vendor-specific paths, not simple names.",
     inputSchema: {
       type: "object" as const,
       properties: {
@@ -72,6 +84,11 @@ const TOOLS = [
           type: "string",
           description:
             "Absolute path to save the first output file. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
+        },
+        spend_confirmation: {
+          type: "string",
+          description:
+            "One-time code from a spend check-in. Only set this after the user has agreed to the check-in question for this exact request. Never set it on your own initiative.",
         },
       },
       required: ["model_id", "input"],
@@ -183,7 +200,46 @@ const TOOLS = [
       },
     },
   },
+  {
+    name: "fal_estimate_cost",
+    description:
+      "Estimate what a request would cost without running it. Free; nothing is submitted. Returns the estimate, this month's estimated spend so far, and whether running it would trigger a spend check-in.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {
+        model_id: {
+          type: "string",
+          description: "Full model ID (use fal_search_models to find it)",
+        },
+        input: {
+          type: "string",
+          description: "JSON string of the model input parameters you would send",
+        },
+      },
+      required: ["model_id", "input"],
+    },
+  },
+  {
+    name: "fal_spend_summary",
+    description:
+      "Show this month's estimated fal spend, the next check-in amount, and totals for previous months. Free; reads the local spend ledger only.",
+    inputSchema: {
+      type: "object" as const,
+      properties: {},
+    },
+  },
 ];
+
+// ── Spend tracking ──
+
+const spend = new SpendTracker();
+
+async function costLine(estimate: Estimate): Promise<string> {
+  const total = await spend.currentMonthTotal();
+  const cost =
+    estimate.usd === null ? "unknown" : `${usd(estimate.usd)} (${estimate.confidence})`;
+  return `Estimated cost: ${cost}. Estimated spend this month: ${usd(total)}.`;
+}
 
 // ── Output delivery ──
 
@@ -236,9 +292,13 @@ async function handleTool(
       }
       const blocked = await checkOutputArg(args.output);
       if (blocked) return blocked;
+      const gate = await spend.preflight("run", model, input, args.spend_confirmation);
+      if (!gate.ok) return gate.message;
       try {
         const result = await fal.run(model, { input });
-        return await deliver(result.data, model, args.output);
+        await spend.record("run", model, gate.estimate, (result as any)?.requestId);
+        const delivered = await deliver(result.data, model, args.output);
+        return `${await costLine(gate.estimate)}\n${delivered}`;
       } catch (err: any) {
         return await extractApiError(err);
       }
@@ -255,19 +315,24 @@ async function handleTool(
       if (args.wait) {
         const blocked = await checkOutputArg(args.output);
         if (blocked) return blocked;
+        const gate = await spend.preflight("run", model, input, args.spend_confirmation);
+        if (!gate.ok) return gate.message;
         try {
           const result = await fal.subscribe(model, { input });
-          return await deliver(result.data, model, args.output);
+          await spend.record("run", model, gate.estimate, (result as any)?.requestId);
+          const delivered = await deliver(result.data, model, args.output);
+          return `${await costLine(gate.estimate)}\n${delivered}`;
         } catch (err: any) {
           return await extractApiError(err);
         }
       }
+      const gate = await spend.preflight("submit", model, input, args.spend_confirmation);
+      if (!gate.ok) return gate.message;
       try {
-        return JSON.stringify(
-          await fal.queue.submit(model, { input }),
-          null,
-          2
-        );
+        const submitted = await fal.queue.submit(model, { input });
+        // An async job is recorded when it is accepted; cancelling it reverses the entry.
+        await spend.record("submit", model, gate.estimate, (submitted as any)?.request_id);
+        return `${await costLine(gate.estimate)}\n${JSON.stringify(submitted, null, 2)}`;
       } catch (err: any) {
         return await extractApiError(err);
       }
@@ -303,7 +368,8 @@ async function handleTool(
         await fal.queue.cancel(args.model_id, {
           requestId: args.request_id,
         });
-        return "Cancelled.";
+        const reversed = await spend.voidRequest(args.request_id);
+        return reversed ? "Cancelled. Its cost was removed from the spend ledger." : "Cancelled.";
       } catch (err: any) {
         return await extractApiError(err);
       }
@@ -344,6 +410,40 @@ async function handleTool(
       } catch (err: any) {
         return `Model search error: ${err.message}`;
       }
+    }
+
+    case "fal_estimate_cost": {
+      let input: Record<string, any>;
+      try {
+        input = JSON.parse(args.input);
+      } catch {
+        return "Error: Invalid JSON in input parameter. Ensure the input is a valid JSON string.";
+      }
+      const estimate = await spend.estimate(args.model_id, input);
+      const total = await spend.currentMonthTotal();
+      const lines = [
+        estimate.usd === null
+          ? `Estimated cost: unknown (${estimate.basis})`
+          : `Estimated cost: ${usd(estimate.usd)} (${estimate.confidence}; ${estimate.basis})`,
+        `Estimated spend this month so far: ${usd(total)}`,
+      ];
+      if (estimate.usd !== null) {
+        lines.push(`After this request: ${usd(total + estimate.usd)}`);
+      }
+      const step = spend.step;
+      if (step > 0) {
+        const asks = estimate.usd === null || crossesLine(total, estimate.usd, step);
+        lines.push(
+          asks
+            ? "Running it would trigger a spend check-in with the user."
+            : "Running it would not trigger a spend check-in."
+        );
+      }
+      return lines.join("\n");
+    }
+
+    case "fal_spend_summary": {
+      return await spend.summary();
     }
 
     default:
@@ -390,6 +490,11 @@ async function main() {
   // The server is driven by a model: confine local file access to known folders.
   enablePathRestrictions();
   console.error("[fal] Local file access limited to:", getAllowedRoots().join(", "));
+  console.error("[fal] Spend ledger:", getLedgerPath());
+  console.error(
+    "[fal] Spend check-in every:",
+    spend.step > 0 ? usd(spend.step) : "off"
+  );
 
   const server = createServer();
   console.error("[fal] Server created, connecting stdio transport...");

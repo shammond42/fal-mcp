@@ -200,7 +200,7 @@ fal models --category text-to-video # Filter by category
 
 ## MCP Tools (Primitives Only)
 
-The MCP server exposes 7 model-agnostic tools. Model-specific knowledge is in companion skills.
+The MCP server exposes 9 model-agnostic tools. Model-specific knowledge is in companion skills.
 
 | Tool | Description |
 |------|-------------|
@@ -210,4 +210,8 @@ The MCP server exposes 7 model-agnostic tools. Model-specific knowledge is in co
 | `fal_status` | Check queue job status (IN_QUEUE, IN_PROGRESS, COMPLETED) |
 | `fal_result` | Get completed job output (auto-downloads to `FAL_OUTPUT_DIR` or `~/Downloads/`) |
 | `fal_cancel` | Cancel a queued job |
-| `fal_upload` | Upload local file to fal CDN |
+| `fal_upload` | Upload local file to fal CDN (only from allowed folders) |
+| `fal_estimate_cost` | Estimate a request's cost without running it |
+| `fal_spend_summary` | This month's estimated spend and past monthly totals |
+
+Paid tools (`fal_run`, `fal_submit`) estimate cost first. If a reply starts with `SPEND CHECK-IN REQUIRED`, nothing was submitted: ask the user the question it contains, and only if they agree resend the same request with the `spend_confirmation` code. Never supply the code without the user's answer.

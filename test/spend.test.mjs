@@ -1,0 +1,312 @@
+// Tests for spend estimates, the ledger and check-ins. Run with `npm test`.
+import { test, before, after, beforeEach } from "node:test";
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+
+const require = createRequire(import.meta.url);
+const spend = require("../dist/spend.js");
+const paths = require("../dist/paths.js");
+
+const SEEDREAM = "bytedance/seedream/v5.5/text-to-image";
+const SEEDANCE = "bytedance/seedance-2.5/flash/image-to-video";
+const PRICES = {
+  [SEEDREAM]: { unit_price: 0.03, unit: "units", currency: "USD" },
+  [SEEDANCE]: { unit_price: 0.014, unit: "1000 tokens", currency: "USD" },
+  "test/nine-dollar": { unit_price: 9, unit: "image", currency: "USD" },
+  "test/per-second": { unit_price: 0.1, unit: "second", currency: "USD" },
+  "test/megapixel": { unit_price: 0.025, unit: "megapixel", currency: "USD" },
+  "test/weird": { unit_price: 1, unit: "gpu-fortnight", currency: "USD" },
+  "test/euro": { unit_price: 1, unit: "image", currency: "EUR" },
+};
+const lookup = async (id) => PRICES[id] ?? null;
+
+let tmp;
+let counter = 0;
+let ledger;
+let env;
+let clock;
+
+before(async () => {
+  tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "fal-spend-")));
+});
+after(async () => {
+  paths.disablePathRestrictions();
+  await fs.rm(tmp, { recursive: true, force: true });
+});
+beforeEach(() => {
+  paths.disablePathRestrictions();
+  ledger = path.join(tmp, `ledger-${++counter}.jsonl`);
+  env = { FAL_SPEND_LEDGER: ledger };
+  clock = new Date(2026, 11, 5, 10, 0, 0); // 5 December 2026, local time
+});
+
+const tracker = (extra = {}) =>
+  new spend.SpendTracker({ env: { ...env, ...extra }, priceLookup: lookup, now: () => clock, log: () => {} });
+
+const seed = (usd, month = "2026-12") =>
+  fs.appendFile(
+    ledger,
+    JSON.stringify({ ts: "2026-12-01T00:00:00.000Z", month, kind: "run", model: "seed", usd, confidence: "exact", basis: "seed" }) + "\n"
+  );
+
+const codeFrom = (message) => message.match(/spend_confirmation set to "([0-9A-F]+)"/)[1];
+
+// ── crossesLine / nextLine ──
+
+test("small spend under the line does not cross", () => {
+  assert.equal(spend.crossesLine(0, 0.03, 5), false);
+  assert.equal(spend.crossesLine(4.96, 0.03, 5), false);
+  assert.equal(spend.crossesLine(5.02, 0.03, 5), false);
+});
+
+test("reaching the line exactly counts as crossing", () => {
+  assert.equal(spend.crossesLine(4.97, 0.03, 5), true);
+});
+
+test("a request larger than the step always crosses", () => {
+  assert.equal(spend.crossesLine(0, 9, 5), true);
+  assert.equal(spend.crossesLine(17.32, 9, 5), true);
+});
+
+test("accumulated three-cent charges cross at the right moment", () => {
+  let total = 0;
+  let asked = 0;
+  for (let i = 0; i < 200; i++) {
+    if (spend.crossesLine(total, 0.03, 5)) asked++;
+    total = Math.round((total + 0.03) * 1e6) / 1e6;
+  }
+  assert.equal(asked, 1); // 200 x $0.03 = $6.00: only the $5 line
+});
+
+test("a step of zero turns check-ins off", () => {
+  assert.equal(spend.crossesLine(4.99, 100, 0), false);
+  assert.equal(spend.nextLine(4.99, 0), null);
+});
+
+test("nextLine gives the next multiple above the total", () => {
+  assert.equal(spend.nextLine(0, 5), 5);
+  assert.equal(spend.nextLine(26.32, 5), 30);
+  assert.equal(spend.nextLine(5, 5), 10);
+});
+
+// ── Estimates ──
+
+test("image models: unit price times number of images", () => {
+  const one = spend.estimateFromPrice(PRICES[SEEDREAM], SEEDREAM, { prompt: "x" });
+  assert.equal(one.usd, 0.03);
+  const four = spend.estimateFromPrice(PRICES[SEEDREAM], SEEDREAM, { num_images: 4 });
+  assert.equal(four.usd, 0.12);
+  const exact = spend.estimateFromPrice(PRICES["test/nine-dollar"], "test/nine-dollar", {});
+  assert.equal(exact.confidence, "exact");
+});
+
+test("token-priced video is within 2% of fal's own quote", () => {
+  // fal quoted $1.531726 for 5 seconds at 720p on Seedance 2.5 Flash.
+  const e = spend.estimateFromPrice(PRICES[SEEDANCE], SEEDANCE, { duration: "5", resolution: "720p" });
+  assert.ok(Math.abs(e.usd - 1.531726) / 1.531726 < 0.02, `got ${e.usd}`);
+  const eight = spend.estimateFromPrice(PRICES[SEEDANCE], SEEDANCE, { duration: "8" });
+  assert.ok(eight.usd > 2.3 && eight.usd < 2.6, `got ${eight.usd}`);
+});
+
+test("video with duration auto cannot be estimated", () => {
+  const e = spend.estimateFromPrice(PRICES[SEEDANCE], SEEDANCE, { duration: "auto" });
+  assert.equal(e.usd, null);
+  assert.equal(e.confidence, "unknown");
+});
+
+test("per-second and per-megapixel units", () => {
+  assert.equal(spend.estimateFromPrice(PRICES["test/per-second"], "x", { duration: 6 }).usd, 0.6);
+  const mp = spend.estimateFromPrice(PRICES["test/megapixel"], "x", {
+    image_size: { width: 1024, height: 1536 },
+    num_images: 2,
+  });
+  assert.equal(mp.usd, 0.1); // 2 images x 2 MP (rounded up) x $0.025
+});
+
+test("no price, an unknown unit or a non-USD price is unknown", () => {
+  assert.equal(spend.estimateFromPrice(null, "x", {}).usd, null);
+  assert.equal(spend.estimateFromPrice(PRICES["test/weird"], "x", {}).usd, null);
+  assert.equal(spend.estimateFromPrice(PRICES["test/euro"], "x", {}).usd, null);
+});
+
+// ── Check-ins ──
+
+test("a cheap request under the line runs without asking", async () => {
+  const t = tracker();
+  const gate = await t.preflight("run", SEEDREAM, { prompt: "a" });
+  assert.equal(gate.ok, true);
+  assert.equal(gate.estimate.usd, 0.03);
+});
+
+test("a request that crosses the line is held, with the agreed wording", async () => {
+  await seed(17.32);
+  const t = tracker();
+  const gate = await t.preflight("run", "test/nine-dollar", { prompt: "a" });
+  assert.equal(gate.ok, false);
+  assert.match(gate.message, /Nothing was submitted and nothing was charged/);
+  assert.ok(
+    gate.message.includes(
+      "After this $9.00 generation you will have spent $26.32 this month. Do you want to proceed?"
+    ),
+    gate.message
+  );
+});
+
+test("the confirmation code lets that exact request through, once", async () => {
+  await seed(4.99);
+  const t = tracker();
+  const input = { prompt: "portrait", num_images: 1 };
+  const held = await t.preflight("run", SEEDREAM, input);
+  assert.equal(held.ok, false);
+  const code = codeFrom(held.message);
+
+  // Same request, key order changed: still the same request.
+  const ok = await t.preflight("run", SEEDREAM, { num_images: 1, prompt: "portrait" }, code);
+  assert.equal(ok.ok, true);
+
+  // The code cannot be used a second time.
+  const again = await t.preflight("run", SEEDREAM, input, code);
+  assert.equal(again.ok, false);
+  assert.match(again.message, /does not match this request or has expired/);
+});
+
+test("a code issued for one request does not approve a different one", async () => {
+  await seed(4.99);
+  const t = tracker();
+  const held = await t.preflight("run", SEEDREAM, { prompt: "portrait" });
+  const code = codeFrom(held.message);
+  const other = await t.preflight("run", SEEDREAM, { prompt: "portrait", num_images: 6 }, code);
+  assert.equal(other.ok, false);
+  const otherModel = await t.preflight("run", "test/nine-dollar", { prompt: "portrait" }, code);
+  assert.equal(otherModel.ok, false);
+});
+
+test("a confirmation code expires after 15 minutes", async () => {
+  await seed(4.99);
+  const t = tracker();
+  const held = await t.preflight("run", SEEDREAM, { prompt: "a" });
+  const code = codeFrom(held.message);
+  clock = new Date(clock.getTime() + 16 * 60 * 1000);
+  const late = await t.preflight("run", SEEDREAM, { prompt: "a" }, code);
+  assert.equal(late.ok, false);
+});
+
+test("a request with no price estimate always asks first", async () => {
+  const t = tracker();
+  const gate = await t.preflight("run", "test/unlisted", { prompt: "a" });
+  assert.equal(gate.ok, false);
+  assert.match(gate.message, /cannot be estimated/);
+  assert.match(gate.message, /You have spent \$0\.00 this month/);
+});
+
+test("check-ins can be turned off", async () => {
+  await seed(4.99);
+  const t = tracker({ FAL_SPEND_CHECKIN_USD: "0" });
+  assert.equal((await t.preflight("run", "test/nine-dollar", {})).ok, true);
+});
+
+test("the check-in step is configurable", async () => {
+  await seed(6);
+  const t = tracker({ FAL_SPEND_CHECKIN_USD: "10" });
+  assert.equal((await t.preflight("run", SEEDREAM, {})).ok, true); // $6.03 is under $10
+  assert.equal((await t.preflight("run", "test/nine-dollar", {})).ok, false); // $15 crosses $10
+});
+
+// ── Ledger ──
+
+test("recorded spend adds up and feeds the next check", async () => {
+  const t = tracker();
+  for (let i = 0; i < 3; i++) {
+    const gate = await t.preflight("run", SEEDREAM, { prompt: String(i) });
+    await t.record("run", SEEDREAM, gate.estimate, `req-${i}`);
+  }
+  assert.equal(await t.currentMonthTotal(), 0.09);
+});
+
+test("a new month starts from zero and keeps the old month's total", async () => {
+  await seed(12.5, "2026-11");
+  await seed(1.25, "2026-12");
+  const t = tracker();
+  assert.equal(await t.currentMonthTotal(), 1.25);
+  clock = new Date(2027, 0, 1, 0, 5, 0);
+  assert.equal(await t.currentMonthTotal(), 0);
+  const summary = await t.summary();
+  assert.match(summary, /2026-11\s+\$12\.50/);
+  assert.match(summary, /2026-12\s+\$1\.25/);
+});
+
+test("cancelling a submitted job reverses its ledger entry, once", async () => {
+  const t = tracker();
+  const gate = await t.preflight("submit", SEEDANCE, { duration: "5" });
+  await t.record("submit", SEEDANCE, gate.estimate, "job-1");
+  assert.ok((await t.currentMonthTotal()) > 1.4);
+  assert.equal(await t.voidRequest("job-1"), true);
+  assert.equal(await t.currentMonthTotal(), 0);
+  assert.equal(await t.voidRequest("job-1"), false);
+  assert.equal(await t.voidRequest("never-submitted"), false);
+});
+
+test("a damaged ledger line is skipped, not fatal", async () => {
+  await seed(1);
+  await fs.appendFile(ledger, "this is not json\n");
+  await seed(2);
+  assert.equal(await tracker().currentMonthTotal(), 3);
+});
+
+test("a missing ledger file means nothing spent", async () => {
+  assert.equal(await tracker().currentMonthTotal(), 0);
+});
+
+// ── Report ──
+
+test("the Markdown report shows this month and the history", async () => {
+  await seed(12.5, "2026-11");
+  const report = path.join(tmp, `report-${counter}.md`);
+  const t = tracker({ FAL_SPEND_REPORT: report });
+  const gate = await t.preflight("run", SEEDREAM, { prompt: "a" });
+  await t.record("run", SEEDREAM, gate.estimate, "r1");
+  const text = await fs.readFile(report, "utf8");
+  assert.match(text, /^# fal\.ai Spend/);
+  assert.match(text, /## This Month \(2026-12\)/);
+  assert.match(text, /Estimated spend: \$0\.03/);
+  assert.match(text, /Next check-in at: \$5\.00/);
+  assert.match(text, /\| 2026-11 \| 1 \| \$12\.50 \|/);
+  assert.match(text, /\| 2026-12 \| 1 \| \$0\.03 \|/);
+});
+
+test("the report is not written outside the allowed folders", async () => {
+  paths.enablePathRestrictions();
+  const allowed = path.join(tmp, "allowed-out");
+  await fs.mkdir(allowed, { recursive: true });
+  const outside = path.join(tmp, `outside-report-${counter}.md`);
+  const t = tracker({ FAL_SPEND_REPORT: outside, FAL_OUTPUT_DIR: allowed });
+  assert.equal(await t.writeReport(), null);
+  await assert.rejects(fs.stat(outside), { code: "ENOENT" });
+
+  const inside = path.join(allowed, "spend.md");
+  const t2 = tracker({ FAL_SPEND_REPORT: inside, FAL_OUTPUT_DIR: allowed });
+  assert.equal(await t2.writeReport(), inside);
+});
+
+// ── Price lookup ──
+
+test("price lookup parses fal's response, caches hits and not misses", async () => {
+  let calls = 0;
+  const fakeFetch = async (url) => {
+    calls++;
+    if (String(url).includes(encodeURIComponent(SEEDREAM))) {
+      return { ok: true, json: async () => ({ prices: [{ endpoint_id: SEEDREAM, ...PRICES[SEEDREAM] }] }) };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+  const look = spend.createPriceLookup({ FAL_KEY: "k" }, fakeFetch);
+  assert.deepEqual(await look(SEEDREAM), PRICES[SEEDREAM]);
+  assert.deepEqual(await look(SEEDREAM), PRICES[SEEDREAM]);
+  assert.equal(calls, 1);
+  assert.equal(await look("nope/model"), null);
+  assert.equal(await look("nope/model"), null);
+  assert.equal(calls, 3);
+});
