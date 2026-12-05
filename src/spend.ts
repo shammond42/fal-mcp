@@ -2,7 +2,6 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as crypto from "node:crypto";
-import { assertPathAllowed } from "./paths";
 
 // ── Spend tracking and check-ins ──
 //
@@ -329,14 +328,14 @@ export function renderReport(entries: LedgerEntry[], now: Date, step: number): s
   const out: string[] = [];
   out.push("# fal.ai Spend", "");
   out.push(
-    "Written by the fal MCP server. Amounts are estimates from fal's list prices, not invoices, and only cover generations made through this server.",
+    "Written by the fal MCP server. Amounts are estimates from fal's list prices, not invoices, and only cover requests made through this server. One request can produce several files.",
     ""
   );
   out.push(`Last updated: ${stamp}`, "");
   out.push(`## This Month (${month})`, "");
   out.push(`Estimated spend: ${usd(total)}`);
-  out.push(`Generations: ${current?.generations ?? 0}`);
-  if (current?.unpriced) out.push(`Generations with no price estimate: ${current.unpriced}`);
+  out.push(`Paid requests: ${current?.generations ?? 0}`);
+  if (current?.unpriced) out.push(`Requests with no price estimate: ${current.unpriced}`);
   out.push(line === null ? "Check-ins: off" : `Next check-in at: ${usd(line)}`, "");
 
   const rows = entries.filter((e) => e.month === month);
@@ -353,13 +352,19 @@ export function renderReport(entries: LedgerEntry[], now: Date, step: number): s
 
   out.push("## Monthly Totals", "");
   if (summaries.length) {
-    out.push("| Month | Generations | Estimated spend |", "|---|---|---|");
+    out.push("| Month | Paid requests | Estimated spend |", "|---|---|---|");
     for (const s of summaries) out.push(`| ${s.month} | ${s.generations} | ${usd(s.usd)} |`);
   } else {
     out.push("No spend recorded yet.");
   }
   out.push("");
   return out.join("\n");
+}
+
+export interface ReportStatus {
+  configured: boolean;
+  path?: string;
+  error?: string;
 }
 
 // ── Tracker ──
@@ -543,18 +548,30 @@ export class SpendTracker {
     await this.writeReport();
   }
 
-  async writeReport(): Promise<string | null> {
-    const target = this.env.FAL_SPEND_REPORT;
-    if (!target) return null;
+  /**
+   * Rewrite the Markdown report, if one is configured.
+   *
+   * The report path comes from the user's configuration, like the ledger path,
+   * not from a tool argument, so it is not checked against the folder
+   * allow-list. Writing it does not make its folder readable or writable for
+   * anything else: only this one file is ever touched.
+   */
+  async writeReport(): Promise<ReportStatus> {
+    const target = (this.env.FAL_SPEND_REPORT || "").trim();
+    if (!target) return { configured: false };
     try {
-      const allowed = await assertPathAllowed(target, "write", this.env);
+      if (!path.isAbsolute(target)) {
+        throw new Error("FAL_SPEND_REPORT must be an absolute path");
+      }
+      const file = path.resolve(target);
       const entries = await readLedger(getLedgerPath(this.env));
-      await fs.mkdir(path.dirname(allowed), { recursive: true });
-      await fs.writeFile(allowed, renderReport(entries, this.now(), this.step), "utf8");
-      return allowed;
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      await fs.writeFile(file, renderReport(entries, this.now(), this.step), "utf8");
+      return { configured: true, path: file };
     } catch (err: any) {
-      this.log(`[fal] Could not write spend report ${target}: ${err?.message || err}`);
-      return null;
+      const error = err?.message || String(err);
+      this.log(`[fal] Could not write spend report ${target}: ${error}`);
+      return { configured: true, path: target, error };
     }
   }
 
@@ -574,12 +591,25 @@ export class SpendTracker {
     const summaries = monthlySummaries(entries);
     if (!summaries.length) lines.push("  (no spend recorded yet)");
     for (const s of summaries) {
-      const noun = s.generations === 1 ? "generation" : "generations";
+      const noun = s.generations === 1 ? "paid request" : "paid requests";
       lines.push(`  ${s.month}  ${usd(s.usd)}  (${s.generations} ${noun})`);
     }
+
+    // Refresh the report and say plainly whether that worked.
+    const report = await this.writeReport();
+    lines.push("");
+    if (!report.configured) {
+      lines.push("Report file: not configured (set FAL_SPEND_REPORT to write one).");
+    } else if (report.error) {
+      lines.push(`Report file: NOT written to ${report.path} (${report.error}).`);
+    } else {
+      lines.push(`Report file: ${report.path} (updated just now).`);
+    }
+    lines.push(`Ledger file: ${getLedgerPath(this.env)}`);
+
     lines.push(
       "",
-      "Amounts are estimates from fal's list prices and only cover generations made through this server."
+      "Amounts are estimates from fal's list prices and only cover requests made through this server. One request can produce several files."
     );
     return lines.join("\n");
   }

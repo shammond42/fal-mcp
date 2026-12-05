@@ -215,7 +215,7 @@ These are automatically loaded by Claude when the MCP server is active.
 | `FAL_ALLOW_CLIENT_ROOTS` | Set to `1` to also allow the folders the MCP client reports as its workspace | off |
 | `FAL_SPEND_CHECKIN_USD` | Pause for a check-in each time the month's estimated spend reaches a multiple of this amount (`0` turns check-ins off) | `5` |
 | `FAL_SPEND_LEDGER` | File where the MCP server records estimated spend | `~/.config/fal-mcp/spend-ledger.jsonl` |
-| `FAL_SPEND_REPORT` | Markdown file to rewrite with a spend report after each paid call (must be inside an allowed folder) | not written |
+| `FAL_SPEND_REPORT` | Absolute path of a Markdown file to rewrite with a spend report after each paid call | not written |
 
 ## Local File Access (MCP Server)
 
@@ -255,7 +255,7 @@ Nothing is submitted or charged at that point. The reply includes a one-time cod
 
 **Ledger.** Each paid call is appended to `FAL_SPEND_LEDGER` as one JSON line. Synchronous calls are recorded when they succeed. Async jobs are recorded when fal accepts them, and reversed if they are cancelled with `fal_cancel`. Totals reset at the start of each calendar month (local time); earlier months are kept.
 
-**Report.** Set `FAL_SPEND_REPORT` to a Markdown file inside an allowed folder and the server rewrites it after each paid call with the current month's detail and a table of monthly totals.
+**Report.** Set `FAL_SPEND_REPORT` to the absolute path of a Markdown file and the server rewrites it after each paid call, and whenever `fal_spend_summary` is called, with the current month's detail and a table of monthly totals. Like the ledger, this path is yours to choose and is not limited by the folder allow-list; naming it does not give the assistant access to anything else in that folder. If the report cannot be written, `fal_spend_summary` says so and gives the reason.
 
 **Limits.** Amounts are estimates from list prices, not invoices: image models are close to exact, video is approximate. Only calls made through this MCP server are counted; the CLI and anything run elsewhere on the same fal account are not.
 

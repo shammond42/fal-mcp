@@ -224,7 +224,7 @@ const TOOLS = [
   {
     name: "fal_spend_summary",
     description:
-      "Show this month's estimated fal spend, the next check-in amount, and totals for previous months. Free; reads the local spend ledger only.",
+      "Show this month's estimated fal spend, the next check-in amount, and totals for previous months. Also refreshes the Markdown spend report, if one is configured, and says whether that worked. Free; nothing is sent to fal.",
     inputSchema: {
       type: "object" as const,
       properties: {},

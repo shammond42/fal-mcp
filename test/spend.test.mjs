@@ -274,22 +274,58 @@ test("the Markdown report shows this month and the history", async () => {
   assert.match(text, /## This Month \(2026-12\)/);
   assert.match(text, /Estimated spend: \$0\.03/);
   assert.match(text, /Next check-in at: \$5\.00/);
+  assert.match(text, /Paid requests: 1/);
+  assert.match(text, /\| Month \| Paid requests \| Estimated spend \|/);
   assert.match(text, /\| 2026-11 \| 1 \| \$12\.50 \|/);
   assert.match(text, /\| 2026-12 \| 1 \| \$0\.03 \|/);
 });
 
-test("the report is not written outside the allowed folders", async () => {
+test("the report is written where configured, even outside the allowed folders", async () => {
   paths.enablePathRestrictions();
   const allowed = path.join(tmp, "allowed-out");
+  const metrics = path.join(tmp, `metrics-${counter}`);
   await fs.mkdir(allowed, { recursive: true });
-  const outside = path.join(tmp, `outside-report-${counter}.md`);
-  const t = tracker({ FAL_SPEND_REPORT: outside, FAL_OUTPUT_DIR: allowed });
-  assert.equal(await t.writeReport(), null);
-  await assert.rejects(fs.stat(outside), { code: "ENOENT" });
+  const report = path.join(metrics, "fal Spend.md");
+  const cfg = { FAL_SPEND_REPORT: report, FAL_OUTPUT_DIR: allowed };
+  const t = tracker(cfg);
 
-  const inside = path.join(allowed, "spend.md");
-  const t2 = tracker({ FAL_SPEND_REPORT: inside, FAL_OUTPUT_DIR: allowed });
-  assert.equal(await t2.writeReport(), inside);
+  const status = await t.writeReport();
+  assert.deepEqual(status, { configured: true, path: report });
+  assert.match(await fs.readFile(report, "utf8"), /^# fal\.ai Spend/);
+
+  // Naming a report file does not open its folder to tool calls.
+  await assert.rejects(
+    paths.assertPathAllowed(report, "read", { ...env, ...cfg }),
+    { name: "PathNotAllowedError" }
+  );
+  await assert.rejects(
+    paths.assertPathAllowed(path.join(metrics, "other.md"), "write", { ...env, ...cfg }),
+    { name: "PathNotAllowedError" }
+  );
+});
+
+test("a report that cannot be written is reported, with the reason", async () => {
+  const relative = await tracker({ FAL_SPEND_REPORT: "reports/spend.md" }).writeReport();
+  assert.equal(relative.configured, true);
+  assert.match(relative.error, /must be an absolute path/);
+
+  // A path that is a directory cannot be written as a file.
+  const dir = path.join(tmp, `is-a-dir-${counter}`);
+  await fs.mkdir(dir);
+  const t = tracker({ FAL_SPEND_REPORT: dir });
+  const status = await t.writeReport();
+  assert.ok(status.error, "expected an error");
+  assert.match(await t.summary(), /Report file: NOT written to .*is-a-dir/);
+});
+
+test("the summary says where the report is, or that none is configured", async () => {
+  assert.match(await tracker().summary(), /Report file: not configured/);
+  const report = path.join(tmp, `summary-report-${counter}.md`);
+  const text = await tracker({ FAL_SPEND_REPORT: report }).summary();
+  assert.ok(text.includes(`Report file: ${report} (updated just now).`), text);
+  assert.ok(text.includes(`Ledger file: ${ledger}`), text);
+  // Calling the summary wrote the report.
+  assert.match(await fs.readFile(report, "utf8"), /## Monthly Totals/);
 });
 
 // ── Price lookup ──
@@ -348,11 +384,11 @@ test("the reason reaches the check-in question", async () => {
   assert.match(gate.message, /cannot be estimated \(price lookup failed: 401 Unauthorized\)/);
 });
 
-test("the summary uses the singular for one generation", async () => {
+test("the summary counts paid requests, with the singular for one", async () => {
   const t = tracker();
   const gate = await t.preflight("run", SEEDREAM, { prompt: "a" });
   await t.record("run", SEEDREAM, gate.estimate);
-  assert.match(await t.summary(), /\(1 generation\)/);
+  assert.match(await t.summary(), /\(1 paid request\)/);
   await t.record("run", SEEDREAM, gate.estimate);
-  assert.match(await t.summary(), /\(2 generations\)/);
+  assert.match(await t.summary(), /\(2 paid requests\)/);
 });
