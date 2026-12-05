@@ -46,6 +46,7 @@
   "scripts": {
     "build": "tsc && npx esbuild dist/mcp.js --bundle --platform=node --target=node18 --format=cjs --outfile=dist/mcp-bundled.js",
     "build:mcpb": "npm run build && rm -f fal.mcpb && zip -r fal.mcpb manifest.json icon.png dist/mcp-bundled.js package.json CLAUDE.md skills/ .claude/settings.local.json",
+    "test": "tsc && node --test test/*.test.mjs",
     "prepublishOnly": "npm run build",
     "start": "node dist/mcp.js",
     "cli": "node dist/cli.js"

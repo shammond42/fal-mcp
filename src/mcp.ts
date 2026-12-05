@@ -13,6 +13,11 @@ import {
   extractApiError,
   searchModels,
 } from "./core";
+import {
+  assertPathAllowed,
+  enablePathRestrictions,
+  getAllowedRoots,
+} from "./paths";
 
 console.error("[fal] Loading MCP server module...");
 
@@ -42,7 +47,7 @@ const TOOLS = [
         output: {
           type: "string",
           description:
-            "Save first output file locally (only with wait: true)",
+            "Absolute path to save the first output file (only with wait: true). Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
         },
       },
       required: ["model_id", "input"],
@@ -65,7 +70,8 @@ const TOOLS = [
         },
         output: {
           type: "string",
-          description: "Save first output file locally",
+          description:
+            "Absolute path to save the first output file. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
         },
       },
       required: ["model_id", "input"],
@@ -108,7 +114,8 @@ const TOOLS = [
         },
         output: {
           type: "string",
-          description: "Save first output file locally",
+          description:
+            "Absolute path to save the first output file. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
         },
       },
       required: ["model_id", "request_id"],
@@ -135,13 +142,14 @@ const TOOLS = [
   {
     name: "fal_upload",
     description:
-      "Upload a local file to fal.ai CDN and get a URL back. Use this to prepare images/videos as inputs for other tools.",
+      "Upload a local file to fal.ai CDN and get a URL back. Use this to prepare images/videos as inputs for other tools. Only files inside the allowed folders can be uploaded.",
     inputSchema: {
       type: "object" as const,
       properties: {
         file_path: {
           type: "string",
-          description: "Local file path to upload",
+          description:
+            "Absolute local file path to upload. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
         },
       },
       required: ["file_path"],
@@ -177,6 +185,40 @@ const TOOLS = [
   },
 ];
 
+// ── Output delivery ──
+
+// A model has already run (and been billed) by the time we save its output, so
+// a failed save must never hide the result.
+async function deliver(
+  data: any,
+  model: string,
+  output?: string
+): Promise<string> {
+  const json = JSON.stringify(data, null, 2);
+  try {
+    if (output) {
+      const saved = await saveOutput(data, output);
+      if (saved) return `Saved to ${output} (${saved})\n${json}`;
+    }
+    const auto = await autoSaveOutput(data, model);
+    if (auto) return `Auto-saved to ${auto.path} (${auto.size})\n${json}`;
+  } catch (err: any) {
+    return `Generation succeeded but saving failed: ${err?.message || String(err)}\nThe output URLs below are still valid.\n${json}`;
+  }
+  return json;
+}
+
+// Reject a disallowed save path before any paid work starts.
+async function checkOutputArg(output?: string): Promise<string | null> {
+  if (!output) return null;
+  try {
+    await assertPathAllowed(output, "write");
+    return null;
+  } catch (err: any) {
+    return `Error: ${err?.message || String(err)}\nNothing was submitted.`;
+  }
+}
+
 // ── Tool handlers ──
 
 async function handleTool(
@@ -192,17 +234,11 @@ async function handleTool(
       } catch {
         return "Error: Invalid JSON in input parameter. Ensure the input is a valid JSON string.";
       }
+      const blocked = await checkOutputArg(args.output);
+      if (blocked) return blocked;
       try {
         const result = await fal.run(model, { input });
-        if (args.output) {
-          const saved = await saveOutput(result.data, args.output);
-          if (saved)
-            return `Saved to ${args.output} (${saved})\n${JSON.stringify(result.data, null, 2)}`;
-        }
-        const auto = await autoSaveOutput(result.data, model);
-        if (auto)
-          return `Auto-saved to ${auto.path} (${auto.size})\n${JSON.stringify(result.data, null, 2)}`;
-        return JSON.stringify(result.data, null, 2);
+        return await deliver(result.data, model, args.output);
       } catch (err: any) {
         return await extractApiError(err);
       }
@@ -217,17 +253,11 @@ async function handleTool(
         return "Error: Invalid JSON in input parameter. Ensure the input is a valid JSON string.";
       }
       if (args.wait) {
+        const blocked = await checkOutputArg(args.output);
+        if (blocked) return blocked;
         try {
           const result = await fal.subscribe(model, { input });
-          if (args.output) {
-            const saved = await saveOutput(result.data, args.output);
-            if (saved)
-              return `Saved to ${args.output} (${saved})\n${JSON.stringify(result.data, null, 2)}`;
-          }
-          const auto = await autoSaveOutput(result.data, model);
-          if (auto)
-            return `Auto-saved to ${auto.path} (${auto.size})\n${JSON.stringify(result.data, null, 2)}`;
-          return JSON.stringify(result.data, null, 2);
+          return await deliver(result.data, model, args.output);
         } catch (err: any) {
           return await extractApiError(err);
         }
@@ -262,15 +292,7 @@ async function handleTool(
         const result = await fal.queue.result(model, {
           requestId: args.request_id,
         });
-        if (args.output) {
-          const saved = await saveOutput(result.data, args.output);
-          if (saved)
-            return `Saved to ${args.output} (${saved})\n${JSON.stringify(result.data, null, 2)}`;
-        }
-        const auto = await autoSaveOutput(result.data, model);
-        if (auto)
-          return `Auto-saved to ${auto.path} (${auto.size})\n${JSON.stringify(result.data, null, 2)}`;
-        return JSON.stringify(result.data, null, 2);
+        return await deliver(result.data, model, args.output);
       } catch (err: any) {
         return await extractApiError(err);
       }
@@ -364,6 +386,10 @@ async function main() {
   console.error("[fal] main() started");
   console.error("[fal] FAL_KEY set:", !!process.env.FAL_KEY);
   console.error("[fal] Node version:", process.version);
+
+  // The server is driven by a model: confine local file access to known folders.
+  enablePathRestrictions();
+  console.error("[fal] Local file access limited to:", getAllowedRoots().join(", "));
 
   const server = createServer();
   console.error("[fal] Server created, connecting stdio transport...");

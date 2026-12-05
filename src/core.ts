@@ -1,7 +1,7 @@
 import { createFalClient } from "@fal-ai/client";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import * as os from "node:os";
+import { assertPathAllowed, getOutputDir } from "./paths";
 
 export const IMAGE_SIZES = [
   "square_hd",
@@ -92,8 +92,9 @@ export const fal = new Proxy({} as ReturnType<typeof createFalClient>, {
 // ── File helpers ──
 
 export async function uploadFile(filePath: string): Promise<string> {
-  const buffer = await fs.readFile(filePath);
-  const ext = path.extname(filePath).toLowerCase();
+  const allowedPath = await assertPathAllowed(filePath, "read");
+  const buffer = await fs.readFile(allowedPath);
+  const ext = path.extname(allowedPath).toLowerCase();
   const mimeTypes: Record<string, string> = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -111,7 +112,7 @@ export async function uploadFile(filePath: string): Promise<string> {
 }
 
 export async function resolveUrl(pathOrUrl: string): Promise<string> {
-  if (pathOrUrl.startsWith("http")) return pathOrUrl;
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
   return await uploadFile(pathOrUrl);
 }
 
@@ -124,12 +125,13 @@ export async function downloadFile(
   url: string,
   outputPath: string
 ): Promise<number> {
+  // Check the destination before downloading anything.
+  const allowedPath = await assertPathAllowed(outputPath, "write");
   const response = await fetch(url);
   if (!response.ok) throw new Error(`Download failed: ${response.status}`);
   const buffer = Buffer.from(await response.arrayBuffer());
-  const dir = path.dirname(path.resolve(outputPath));
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(outputPath, buffer);
+  await fs.mkdir(path.dirname(allowedPath), { recursive: true });
+  await fs.writeFile(allowedPath, buffer);
   return buffer.length;
 }
 
@@ -218,8 +220,7 @@ export async function autoSaveOutput(
     .replace(/\..+/, "");
   const filename = `${shortModel}-${ts}.${ext}`;
 
-  const dir = process.env.FAL_OUTPUT_DIR || path.join(os.homedir(), "Desktop");
-  const outputPath = path.join(dir, filename);
+  const outputPath = path.join(getOutputDir(), filename);
 
   const bytes = await downloadFile(url, outputPath);
   const size = `${(bytes / 1024).toFixed(1)} KB`;

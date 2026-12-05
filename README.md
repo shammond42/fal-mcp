@@ -14,7 +14,7 @@ Run any fal.ai model from the terminal or through an MCP server. Dynamic model d
 - **MCP server** — 7 tools for Claude Desktop, Claude Code, Claude CoWork, Cursor, and other MCP clients
 - **MCPB package** — one-click install for Claude CoWork users
 - **Companion skills** — detailed prompting guides for Kling 3.0, Seedance 2.0, and Nano Banana 2
-- **Auto-save** — outputs auto-download to your Desktop (or `FAL_OUTPUT_DIR`)
+- **Auto-save** — outputs auto-download to your Downloads folder (or `FAL_OUTPUT_DIR`)
 - **Local file upload** — local images/videos/audio are auto-uploaded to fal CDN
 
 ## Requirements
@@ -183,7 +183,34 @@ These are automatically loaded by Claude when the MCP server is active.
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `FAL_KEY` | fal.ai API key (also accepts `FAL_AI_API_KEY`) | required |
-| `FAL_OUTPUT_DIR` | Directory for auto-saved outputs | `~/Desktop` |
+| `FAL_OUTPUT_DIR` | Directory for auto-saved outputs | `~/Downloads` |
+| `FAL_ALLOWED_DIRS` | Extra folders the MCP server may read from and write to | none |
+
+## Local File Access (MCP Server)
+
+The MCP server is driven by a model, so it only reads and writes local files inside folders you allow:
+
+- every folder listed in `FAL_ALLOWED_DIRS` (absolute paths; separate several with `:` on macOS/Linux or `;` on Windows)
+- the auto-save folder (`FAL_OUTPUT_DIR`, or `~/Downloads` when unset)
+
+Anything else is refused: `fal_upload` will not read the file, and a save path outside these folders is rejected before the model runs, so nothing is billed. Paths must be absolute, and symlinks are resolved before checking, so a link inside an allowed folder cannot be used to reach outside it.
+
+```json
+"env": {
+  "FAL_KEY": "your-fal-api-key",
+  "FAL_OUTPUT_DIR": "/Users/you/Pictures/fal",
+  "FAL_ALLOWED_DIRS": "/Users/you/Pictures/fal:/Users/you/Documents/references"
+}
+```
+
+The CLI is not restricted; it runs with the permissions of whoever types the command.
+
+## Development
+
+```bash
+npm install
+npm test        # builds, then runs the tests in test/
+```
 
 ## License
 

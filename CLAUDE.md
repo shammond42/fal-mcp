@@ -49,7 +49,7 @@ The MCP server exposes only stable API primitives. Model-specific knowledge live
 
 Local files passed as image/video inputs are automatically uploaded to the fal CDN.
 
-Set `FAL_OUTPUT_DIR` to control where auto-downloaded outputs are saved (defaults to `~/Desktop/`).
+Set `FAL_OUTPUT_DIR` to control where auto-downloaded outputs are saved (defaults to `~/Downloads/`).
 
 ## Model Discovery
 
@@ -208,6 +208,6 @@ The MCP server exposes 7 model-agnostic tools. Model-specific knowledge is in co
 | `fal_run` | Run any model synchronously (best for fast ops like image gen) |
 | `fal_submit` | Submit async job to queue (recommended for video, anything >30s) |
 | `fal_status` | Check queue job status (IN_QUEUE, IN_PROGRESS, COMPLETED) |
-| `fal_result` | Get completed job output (auto-downloads to `FAL_OUTPUT_DIR` or `~/Desktop/`) |
+| `fal_result` | Get completed job output (auto-downloads to `FAL_OUTPUT_DIR` or `~/Downloads/`) |
 | `fal_cancel` | Cancel a queued job |
 | `fal_upload` | Upload local file to fal CDN |
