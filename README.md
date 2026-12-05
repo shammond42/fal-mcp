@@ -257,7 +257,7 @@ Nothing is submitted or charged at that point. The reply includes a one-time cod
 
 **Report.** Set `FAL_SPEND_REPORT` to the absolute path of a Markdown file and the server rewrites it after each paid call, and whenever `fal_spend_summary` is called, with the current month's detail and a table of monthly totals. Like the ledger, this path is yours to choose and is not limited by the folder allow-list; naming it does not give the assistant access to anything else in that folder. The folder must already exist; the server will not create it, so a mistyped path shows up as an error and not as a stray directory. If the report cannot be written, `fal_spend_summary` says so and gives the reason. Times in the report are local.
 
-**Limits.** Amounts are estimates from list prices, not invoices: image models are close to exact, video is approximate. Only calls made through this MCP server are counted; the CLI and anything run elsewhere on the same fal account are not.
+**Limits.** Amounts are estimates from list prices, not invoices: image models are close to exact, video is approximate. fal's pricing API reports only a model's base unit price, so per-reference-image fees are added from a short built-in list of endpoints that have been checked (currently Seedream 5.5 edit, at $0.012 per reference image per output). An endpoint with a fee that is not on that list will be under-estimated. Only calls made through this MCP server are counted; the CLI and anything run elsewhere on the same fal account are not.
 
 ## Development
 

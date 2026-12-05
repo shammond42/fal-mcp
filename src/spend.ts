@@ -125,6 +125,58 @@ function unknown(basis: string): Estimate {
   return { usd: null, confidence: "unknown", basis };
 }
 
+// ── Reference-image fees ──
+//
+// Some endpoints charge for each reference image on top of the unit price that
+// fal's pricing API reports. That fee is not in the pricing API, so the known
+// ones are listed here. Each was checked against fal's own request estimator.
+//
+//   bytedance/seedream/v5.5/edit: $0.012 per reference image, per output image
+//     1 output, 1 reference  -> $0.042
+//     1 output, 3 references -> $0.066
+//     2 outputs, 3 references -> $0.132        (checked 2026-12-05)
+
+interface InputImageFee {
+  model: RegExp;
+  usdPerReferencePerOutput: number;
+}
+
+const INPUT_IMAGE_FEES: InputImageFee[] = [
+  { model: /^bytedance\/seedream\/v5\.5\/edit$/, usdPerReferencePerOutput: 0.012 },
+];
+
+/** How many reference images a request attaches. */
+export function referenceImageCount(input: Record<string, any>): number {
+  let n = 0;
+  if (Array.isArray(input.image_urls)) {
+    n += input.image_urls.filter((u: unknown) => typeof u === "string" && u).length;
+  }
+  if (typeof input.image_url === "string" && input.image_url) n += 1;
+  return n;
+}
+
+/** Add any known reference-image fee to a base estimate. */
+export function withInputImageFees(
+  estimate: Estimate,
+  modelId: string,
+  input: Record<string, any>
+): Estimate {
+  if (estimate.usd === null) return estimate;
+  const fee = INPUT_IMAGE_FEES.find((f) => f.model.test(modelId));
+  if (!fee) return estimate;
+  const refs = referenceImageCount(input);
+  if (refs === 0) return estimate;
+  const outputs = imageCount(input);
+  const extra = fee.usdPerReferencePerOutput * refs * outputs;
+  return {
+    usd: Math.round((estimate.usd + extra) * 1_000_000) / 1_000_000,
+    confidence: estimate.confidence,
+    basis:
+      `${estimate.basis} + ${refs} reference image(s) x $${fee.usdPerReferencePerOutput}` +
+      (outputs > 1 ? ` x ${outputs} outputs` : ""),
+  };
+}
+
 /** Turn a unit price and a request's input into a dollar estimate. */
 export function estimateFromPrice(
   price: PriceInfo | null,
@@ -433,7 +485,7 @@ export class SpendTracker {
 
   async estimate(model: string, input: Record<string, any>): Promise<Estimate> {
     const { price, reason } = await this.lookup(model);
-    return estimateFromPrice(price, model, input, reason);
+    return withInputImageFees(estimateFromPrice(price, model, input, reason), model, input);
   }
 
   async currentMonthTotal(): Promise<number> {

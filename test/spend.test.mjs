@@ -133,6 +133,51 @@ test("no price, an unknown unit or a non-USD price is unknown", () => {
   assert.equal(spend.estimateFromPrice(PRICES["test/euro"], "x", {}).usd, null);
 });
 
+test("Seedream edit adds the reference-image fee, matching fal's own quotes", async () => {
+  const EDIT = "bytedance/seedream/v5.5/edit";
+  const t = new spend.SpendTracker({
+    env,
+    now: () => clock,
+    log: () => {},
+    priceLookup: async () => ({ price: { unit_price: 0.03, unit: "units", currency: "USD" } }),
+  });
+  const refs = (n) => Array.from({ length: n }, (_, i) => `https://example.com/ref${i}.png`);
+  // Figures from fal's request estimator on 2026-12-05.
+  assert.equal((await t.estimate(EDIT, { image_urls: refs(1) })).usd, 0.042);
+  assert.equal((await t.estimate(EDIT, { image_urls: refs(3) })).usd, 0.066);
+  assert.equal((await t.estimate(EDIT, { image_urls: refs(3), num_images: 2 })).usd, 0.132);
+  assert.equal((await t.estimate(EDIT, { image_urls: refs(2) })).usd, 0.054);
+  assert.match((await t.estimate(EDIT, { image_urls: refs(2) })).basis, /2 reference image\(s\) x \$0\.012/);
+
+  // No fee where none is known: text-to-image, and other models' edit endpoints.
+  assert.equal((await t.estimate(SEEDREAM, { prompt: "x" })).usd, 0.03);
+  assert.equal((await t.estimate("some/other/edit", { image_urls: refs(4) })).usd, 0.03);
+});
+
+test("referenceImageCount counts attached images", () => {
+  assert.equal(spend.referenceImageCount({}), 0);
+  assert.equal(spend.referenceImageCount({ image_urls: ["a", "b", ""] }), 2);
+  assert.equal(spend.referenceImageCount({ image_url: "a" }), 1);
+});
+
+test("a reference fee can be what tips a request over the check-in line", async () => {
+  await seed(4.95);
+  const t = new spend.SpendTracker({
+    env,
+    now: () => clock,
+    log: () => {},
+    priceLookup: async () => ({ price: { unit_price: 0.03, unit: "units", currency: "USD" } }),
+  });
+  // $4.95 + $0.03 stays under $5; $4.95 + $0.054 does not.
+  assert.equal((await t.preflight("run", SEEDREAM, { prompt: "x" })).ok, true);
+  const held = await t.preflight("run", "bytedance/seedream/v5.5/edit", {
+    prompt: "x",
+    image_urls: ["https://example.com/a.png", "https://example.com/b.png"],
+  });
+  assert.equal(held.ok, false);
+  assert.ok(held.message.includes("After this $0.05 generation you will have spent $5.00 this month."), held.message);
+});
+
 // ── Check-ins ──
 
 test("a cheap request under the line runs without asking", async () => {
