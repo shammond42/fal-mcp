@@ -313,22 +313,26 @@ export const usd = (n: number) => `$${n.toFixed(2)}`;
 
 // ── Report ──
 
+/** YYYY-MM-DD HH:MM in the machine's local time, to match the month boundaries. */
+export function localStamp(date: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${two(date.getMonth() + 1)}-${two(date.getDate())} ${two(
+    date.getHours()
+  )}:${two(date.getMinutes())}`;
+}
+
 export function renderReport(entries: LedgerEntry[], now: Date, step: number): string {
   const month = monthKey(now);
   const total = monthTotal(entries, month);
   const summaries = monthlySummaries(entries);
   const current = summaries.find((s) => s.month === month);
   const line = nextLine(total, step);
-  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-    now.getDate()
-  ).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(
-    now.getMinutes()
-  ).padStart(2, "0")}`;
+  const stamp = localStamp(now);
 
   const out: string[] = [];
   out.push("# fal.ai Spend", "");
   out.push(
-    "Written by the fal MCP server. Amounts are estimates from fal's list prices, not invoices, and only cover requests made through this server. One request can produce several files.",
+    "Written by the fal MCP server. Amounts are estimates from fal's list prices, not invoices, and only cover requests made through this server. One request can produce several files. Times are local.",
     ""
   );
   out.push(`Last updated: ${stamp}`, "");
@@ -340,9 +344,10 @@ export function renderReport(entries: LedgerEntry[], now: Date, step: number): s
 
   const rows = entries.filter((e) => e.month === month);
   if (rows.length) {
-    out.push("| When (UTC) | Model | Estimate | Basis |", "|---|---|---|---|");
+    out.push("| When | Model | Estimate | Basis |", "|---|---|---|---|");
     for (const e of rows) {
-      const when = e.ts.replace("T", " ").slice(0, 16);
+      const parsed = new Date(e.ts);
+      const when = Number.isNaN(parsed.getTime()) ? e.ts : localStamp(parsed);
       const amount =
         e.kind === "void" ? `-${usd(-e.usd)} (cancelled)` : e.confidence === "unknown" ? "unknown" : usd(e.usd);
       out.push(`| ${when} | \`${e.model}\` | ${amount} | ${e.basis.replace(/\|/g, "/")} |`);
@@ -564,8 +569,17 @@ export class SpendTracker {
         throw new Error("FAL_SPEND_REPORT must be an absolute path");
       }
       const file = path.resolve(target);
+      // Do not create missing folders: a mistyped path should be an error the
+      // user sees, not a stray directory tree.
+      const folder = path.dirname(file);
+      let stat;
+      try {
+        stat = await fs.stat(folder);
+      } catch {
+        throw new Error(`folder does not exist: ${folder}`);
+      }
+      if (!stat.isDirectory()) throw new Error(`not a folder: ${folder}`);
       const entries = await readLedger(getLedgerPath(this.env));
-      await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.writeFile(file, renderReport(entries, this.now(), this.step), "utf8");
       return { configured: true, path: file };
     } catch (err: any) {

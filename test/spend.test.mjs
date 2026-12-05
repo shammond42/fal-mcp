@@ -285,6 +285,7 @@ test("the report is written where configured, even outside the allowed folders",
   const allowed = path.join(tmp, "allowed-out");
   const metrics = path.join(tmp, `metrics-${counter}`);
   await fs.mkdir(allowed, { recursive: true });
+  await fs.mkdir(metrics);
   const report = path.join(metrics, "fal Spend.md");
   const cfg = { FAL_SPEND_REPORT: report, FAL_OUTPUT_DIR: allowed };
   const t = tracker(cfg);
@@ -316,6 +317,29 @@ test("a report that cannot be written is reported, with the reason", async () =>
   const status = await t.writeReport();
   assert.ok(status.error, "expected an error");
   assert.match(await t.summary(), /Report file: NOT written to .*is-a-dir/);
+});
+
+test("a mistyped report folder is an error, not a new directory", async () => {
+  const typo = path.join(tmp, `Robot\\ Assistant-${counter}`, "Metrics", "report.md");
+  const t = tracker({ FAL_SPEND_REPORT: typo });
+  const status = await t.writeReport();
+  assert.equal(status.configured, true);
+  assert.match(status.error, /folder does not exist/);
+  await assert.rejects(fs.stat(path.dirname(path.dirname(typo))), { code: "ENOENT" });
+  assert.match(await t.summary(), /Report file: NOT written to .*folder does not exist/);
+});
+
+test("report rows use local time, like the month boundaries", async () => {
+  const when = new Date(2026, 11, 5, 11, 18, 0); // 11:18 local, whatever the zone
+  await fs.appendFile(
+    ledger,
+    JSON.stringify({ ts: when.toISOString(), month: "2026-12", kind: "run", model: "m/x", usd: 0.03, confidence: "exact", basis: "test" }) + "\n"
+  );
+  const text = spend.renderReport(await spend.readLedger(ledger), clock, 5);
+  assert.match(text, /\| When \| Model \| Estimate \| Basis \|/);
+  assert.match(text, /\| 2026-12-05 11:18 \| `m\/x` \| \$0\.03 \|/);
+  assert.match(text, /Last updated: 2026-12-05 10:00/);
+  assert.equal(spend.localStamp(when), "2026-12-05 11:18");
 });
 
 test("the summary says where the report is, or that none is configured", async () => {
