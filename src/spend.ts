@@ -22,7 +22,13 @@ export interface PriceInfo {
   currency: string;
 }
 
-export type PriceLookup = (modelId: string) => Promise<PriceInfo | null>;
+/** A price, or the reason one could not be found. */
+export interface PriceResult {
+  price: PriceInfo | null;
+  reason?: string;
+}
+
+export type PriceLookup = (modelId: string) => Promise<PriceResult>;
 
 const PRICE_TTL_MS = 5 * 60 * 1000;
 
@@ -30,38 +36,42 @@ export function createPriceLookup(
   env: NodeJS.ProcessEnv = process.env,
   fetchImpl: typeof fetch = fetch
 ): PriceLookup {
-  const cache = new Map<string, { at: number; price: PriceInfo | null }>();
+  const cache = new Map<string, { at: number; price: PriceInfo }>();
   const base = (env.FAL_PLATFORM_API_URL || "https://api.fal.ai").replace(/\/+$/, "");
 
   return async (modelId: string) => {
     const hit = cache.get(modelId);
-    if (hit && Date.now() - hit.at < PRICE_TTL_MS) return hit.price;
+    if (hit && Date.now() - hit.at < PRICE_TTL_MS) return { price: hit.price };
 
     const key = env.FAL_KEY || env.FAL_AI_API_KEY;
-    const headers: Record<string, string> = {};
-    if (key) headers["Authorization"] = `Key ${key}`;
+    if (!key) {
+      return { price: null, reason: "no fal API key is set (FAL_KEY), so prices cannot be looked up" };
+    }
 
-    let price: PriceInfo | null = null;
+    // Failures are never cached: a missing price forces a check-in, and the
+    // cause (a bad key, a network blip) may be fixed by the next call.
     try {
       const url = `${base}/v1/models/pricing?endpoint_id=${encodeURIComponent(modelId)}`;
-      const res = await fetchImpl(url, { headers });
-      if (res.ok) {
-        const data: any = await res.json();
-        const row = (data?.prices || []).find((p: any) => p?.endpoint_id === modelId);
-        if (row && typeof row.unit_price === "number" && typeof row.unit === "string") {
-          price = {
-            unit_price: row.unit_price,
-            unit: row.unit,
-            currency: row.currency || "USD",
-          };
-        }
+      const res = await fetchImpl(url, { headers: { Authorization: `Key ${key}` } });
+      if (!res.ok) {
+        const status = [res.status, res.statusText].filter(Boolean).join(" ");
+        return { price: null, reason: `price lookup failed: ${status || "HTTP error"}` };
       }
-    } catch {
-      price = null;
+      const data: any = await res.json();
+      const row = (data?.prices || []).find((p: any) => p?.endpoint_id === modelId);
+      if (!row || typeof row.unit_price !== "number" || typeof row.unit !== "string") {
+        return { price: null, reason: "fal returned no price for this model" };
+      }
+      const price: PriceInfo = {
+        unit_price: row.unit_price,
+        unit: row.unit,
+        currency: row.currency || "USD",
+      };
+      cache.set(modelId, { at: Date.now(), price });
+      return { price };
+    } catch (err: any) {
+      return { price: null, reason: `price lookup failed: ${err?.message || String(err)}` };
     }
-    // Do not cache failures for long: a missing price forces a check-in.
-    if (price) cache.set(modelId, { at: Date.now(), price });
-    return price;
   };
 }
 
@@ -120,9 +130,10 @@ function unknown(basis: string): Estimate {
 export function estimateFromPrice(
   price: PriceInfo | null,
   modelId: string,
-  input: Record<string, any>
+  input: Record<string, any>,
+  reason?: string
 ): Estimate {
-  if (!price) return unknown("no price available for this model");
+  if (!price) return unknown(reason || "no price available for this model");
   if (price.currency && price.currency.toUpperCase() !== "USD") {
     return unknown(`priced in ${price.currency}, not USD`);
   }
@@ -411,7 +422,8 @@ export class SpendTracker {
   }
 
   async estimate(model: string, input: Record<string, any>): Promise<Estimate> {
-    return estimateFromPrice(await this.lookup(model), model, input);
+    const { price, reason } = await this.lookup(model);
+    return estimateFromPrice(price, model, input, reason);
   }
 
   async currentMonthTotal(): Promise<number> {
@@ -562,7 +574,8 @@ export class SpendTracker {
     const summaries = monthlySummaries(entries);
     if (!summaries.length) lines.push("  (no spend recorded yet)");
     for (const s of summaries) {
-      lines.push(`  ${s.month}  ${usd(s.usd)}  (${s.generations} generations)`);
+      const noun = s.generations === 1 ? "generation" : "generations";
+      lines.push(`  ${s.month}  ${usd(s.usd)}  (${s.generations} ${noun})`);
     }
     lines.push(
       "",

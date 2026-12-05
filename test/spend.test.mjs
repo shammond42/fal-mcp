@@ -21,7 +21,8 @@ const PRICES = {
   "test/weird": { unit_price: 1, unit: "gpu-fortnight", currency: "USD" },
   "test/euro": { unit_price: 1, unit: "image", currency: "EUR" },
 };
-const lookup = async (id) => PRICES[id] ?? null;
+const lookup = async (id) =>
+  PRICES[id] ? { price: PRICES[id] } : { price: null, reason: "fal returned no price for this model" };
 
 let tmp;
 let counter = 0;
@@ -198,7 +199,7 @@ test("a request with no price estimate always asks first", async () => {
   const t = tracker();
   const gate = await t.preflight("run", "test/unlisted", { prompt: "a" });
   assert.equal(gate.ok, false);
-  assert.match(gate.message, /cannot be estimated/);
+  assert.match(gate.message, /cannot be estimated \(fal returned no price for this model\)/);
   assert.match(gate.message, /You have spent \$0\.00 this month/);
 });
 
@@ -303,10 +304,55 @@ test("price lookup parses fal's response, caches hits and not misses", async () 
     return { ok: false, json: async () => ({}) };
   };
   const look = spend.createPriceLookup({ FAL_KEY: "k" }, fakeFetch);
-  assert.deepEqual(await look(SEEDREAM), PRICES[SEEDREAM]);
-  assert.deepEqual(await look(SEEDREAM), PRICES[SEEDREAM]);
+  assert.deepEqual((await look(SEEDREAM)).price, PRICES[SEEDREAM]);
+  assert.deepEqual((await look(SEEDREAM)).price, PRICES[SEEDREAM]);
   assert.equal(calls, 1);
-  assert.equal(await look("nope/model"), null);
-  assert.equal(await look("nope/model"), null);
+  assert.equal((await look("nope/model")).price, null);
+  assert.equal((await look("nope/model")).price, null);
   assert.equal(calls, 3);
+});
+
+test("a failed price lookup says why", async () => {
+  const unauthorized = spend.createPriceLookup({ FAL_KEY: "bad" }, async () => ({
+    ok: false, status: 401, statusText: "Unauthorized", json: async () => ({}),
+  }));
+  assert.equal((await unauthorized(SEEDREAM)).reason, "price lookup failed: 401 Unauthorized");
+
+  const offline = spend.createPriceLookup({ FAL_KEY: "k" }, async () => {
+    throw new Error("fetch failed");
+  });
+  assert.equal((await offline(SEEDREAM)).reason, "price lookup failed: fetch failed");
+
+  const noKey = spend.createPriceLookup({}, async () => {
+    throw new Error("should not be called without a key");
+  });
+  assert.match((await noKey(SEEDREAM)).reason, /no fal API key is set/);
+
+  const unlisted = spend.createPriceLookup({ FAL_KEY: "k" }, async () => ({
+    ok: true, json: async () => ({ prices: [] }),
+  }));
+  assert.equal((await unlisted(SEEDREAM)).reason, "fal returned no price for this model");
+});
+
+test("the reason reaches the check-in question", async () => {
+  const t = new spend.SpendTracker({
+    env,
+    now: () => clock,
+    log: () => {},
+    priceLookup: spend.createPriceLookup({ FAL_KEY: "bad" }, async () => ({
+      ok: false, status: 401, statusText: "Unauthorized", json: async () => ({}),
+    })),
+  });
+  const gate = await t.preflight("run", SEEDREAM, { prompt: "a" });
+  assert.equal(gate.ok, false);
+  assert.match(gate.message, /cannot be estimated \(price lookup failed: 401 Unauthorized\)/);
+});
+
+test("the summary uses the singular for one generation", async () => {
+  const t = tracker();
+  const gate = await t.preflight("run", SEEDREAM, { prompt: "a" });
+  await t.record("run", SEEDREAM, gate.estimate);
+  assert.match(await t.summary(), /\(1 generation\)/);
+  await t.record("run", SEEDREAM, gate.estimate);
+  assert.match(await t.summary(), /\(2 generations\)/);
 });
