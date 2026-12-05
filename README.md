@@ -66,14 +66,39 @@ Add to your MCP config (`~/.claude/claude_desktop_config.json` or `~/.cursor/mcp
 
 ```bash
 git clone https://github.com/ZenCocoon/fal.git
-cd fal && npm install && npm run build
+cd fal && npm ci && npm run build
 ```
+
+`npm ci` installs exactly the versions recorded in `package-lock.json`. Dependency versions are pinned in `package.json` as well, so a rebuild later gets the same code.
 
 Set your API key:
 
 ```bash
 export FAL_KEY="your-fal-api-key"
 ```
+
+#### Running a local build from an MCP client
+
+MCP clients start the server themselves and do not read your shell profile, so `export` lines in `.zshrc` are not seen. Keep the key and settings in one private file and load it with Node's `--env-file` flag (Node 20.6 or later). Every client can then share the same file:
+
+```bash
+# ~/.config/fal-mcp/.env   (chmod 600)
+FAL_KEY=your-fal-api-key
+FAL_OUTPUT_DIR=/Users/you/Pictures/fal
+FAL_ALLOWED_DIRS=/Users/you/Pictures/fal:/Users/you/Documents/references
+```
+
+```json
+"fal": {
+  "command": "/absolute/path/to/node",
+  "args": [
+    "--env-file=/Users/you/.config/fal-mcp/.env",
+    "/absolute/path/to/fal/dist/mcp.js"
+  ]
+}
+```
+
+Use full paths throughout: clients do not have your shell's `PATH`, and neither JSON nor the env file expands `~`. With a version manager, point `command` at the real binary (for example the output of `asdf which node`), not a shim. On macOS, Claude Desktop's config file is `~/Library/Application Support/Claude/claude_desktop_config.json`.
 
 ## Quick Start
 
@@ -200,7 +225,7 @@ The MCP server is driven by a model, so it only reads and writes local files ins
 - the auto-save folder (`FAL_OUTPUT_DIR`, or `~/Downloads` when unset)
 - the client's workspace folders, if you turn on `FAL_ALLOW_CLIENT_ROOTS` (see below)
 
-Anything else is refused: `fal_upload` will not read the file, and a save path outside these folders is rejected before the model runs, so nothing is billed. Paths must be absolute, and symlinks are resolved before checking, so a link inside an allowed folder cannot be used to reach outside it.
+Anything else is refused: `fal_upload` will not read the file, and a save path outside these folders is rejected before the model runs, so nothing is billed. When a request produces several files, all of them are saved: beside the path you gave as `name-2`, `name-3` and so on, or auto-named in the output folder. Paths must be absolute, and symlinks are resolved before checking, so a link inside an allowed folder cannot be used to reach outside it.
 
 ```json
 "env": {

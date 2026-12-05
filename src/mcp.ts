@@ -8,8 +8,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   fal,
-  saveOutput,
-  autoSaveOutput,
+  saveAllOutputs,
   uploadFile,
   extractApiError,
   searchModels,
@@ -57,7 +56,7 @@ const TOOLS = [
         output: {
           type: "string",
           description:
-            "Absolute path to save the first output file (only with wait: true). Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
+            "Absolute path for the output file (only with wait: true). If there are several outputs, the rest are saved beside it as name-2, name-3 and so on. Must be inside an allowed folder. Omit to auto-name files in the output folder.",
         },
         spend_confirmation: {
           type: "string",
@@ -86,7 +85,7 @@ const TOOLS = [
         output: {
           type: "string",
           description:
-            "Absolute path to save the first output file. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
+            "Absolute path for the output file. If there are several outputs, the rest are saved beside it as name-2, name-3 and so on. Must be inside an allowed folder. Omit to auto-name files in the output folder.",
         },
         spend_confirmation: {
           type: "string",
@@ -135,7 +134,7 @@ const TOOLS = [
         output: {
           type: "string",
           description:
-            "Absolute path to save the first output file. Must be inside an allowed folder (FAL_ALLOWED_DIRS or FAL_OUTPUT_DIR).",
+            "Absolute path for the output file. If there are several outputs, the rest are saved beside it as name-2, name-3 and so on. Must be inside an allowed folder. Omit to auto-name files in the output folder.",
         },
       },
       required: ["model_id", "request_id"],
@@ -255,12 +254,14 @@ async function deliver(
 ): Promise<string> {
   const json = JSON.stringify(data, null, 2);
   try {
-    if (output) {
-      const saved = await saveOutput(data, output);
-      if (saved) return `Saved to ${output} (${saved})\n${json}`;
+    const saved = await saveAllOutputs(data, model, output);
+    if (saved.length === 1) {
+      return `Saved to ${saved[0].path} (${saved[0].size})\n${json}`;
     }
-    const auto = await autoSaveOutput(data, model);
-    if (auto) return `Auto-saved to ${auto.path} (${auto.size})\n${json}`;
+    if (saved.length > 1) {
+      const list = saved.map((f) => `  ${f.path} (${f.size})`).join("\n");
+      return `Saved ${saved.length} files:\n${list}\n${json}`;
+    }
   } catch (err: any) {
     return `Generation succeeded but saving failed: ${err?.message || String(err)}\nThe output URLs below are still valid.\n${json}`;
   }

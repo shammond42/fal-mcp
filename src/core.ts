@@ -228,6 +228,87 @@ export async function autoSaveOutput(
   return { path: outputPath, size };
 }
 
+// ── Saving every output ──
+
+export interface SavedFile {
+  path: string;
+  size: string;
+}
+
+/** Every downloadable output URL in a result: all images, then all videos. */
+export function collectOutputUrls(result: any): { url: string; kind: "image" | "video" }[] {
+  const out: { url: string; kind: "image" | "video" }[] = [];
+  const add = (item: any, kind: "image" | "video") => {
+    const url = typeof item === "string" ? item : item?.url;
+    if (typeof url === "string" && url && !out.some((o) => o.url === url)) out.push({ url, kind });
+  };
+  if (Array.isArray(result?.images)) for (const img of result.images) add(img, "image");
+  add(result?.image, "image");
+  if (Array.isArray(result?.videos)) for (const vid of result.videos) add(vid, "video");
+  add(result?.video, "video");
+  return out;
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await fs.stat(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Insert "-2", "-3"... before the extension: scene.png -> scene-2.png */
+export function numberedPath(file: string, n: number): string {
+  if (n <= 1) return file;
+  const ext = path.extname(file);
+  return `${file.slice(0, file.length - ext.length)}-${n}${ext}`;
+}
+
+/**
+ * Save every output of a result, not just the first.
+ *
+ * With `output`, the first file goes to that exact path (replacing any file
+ * already there, as asked) and the rest sit beside it as name-2, name-3...
+ * Without it, files are auto-named in the output folder and never overwrite
+ * an existing file.
+ */
+export async function saveAllOutputs(
+  result: any,
+  modelId: string,
+  output?: string
+): Promise<SavedFile[]> {
+  const items = collectOutputUrls(result);
+  if (!items.length) return [];
+
+  const saved: SavedFile[] = [];
+  const shortModel = modelId.replace(/^fal-ai\//, "").replace(/\//g, "-");
+  const ts = new Date()
+    .toISOString()
+    .replace(/[T:]/g, "-")
+    .replace(/\..+/, "");
+
+  for (let i = 0; i < items.length; i++) {
+    const { url, kind } = items[i];
+    let target: string;
+    if (output) {
+      target = numberedPath(output, i + 1);
+    } else {
+      const ext = inferExtFromUrl(url, kind === "video" ? "mp4" : "png");
+      const base = path.join(getOutputDir(), `${shortModel}-${ts}.${ext}`);
+      // Never overwrite when the name was our choice, not the caller's.
+      let n = i + 1;
+      target = numberedPath(base, n);
+      while (await exists(target)) target = numberedPath(base, ++n);
+    }
+    const bytes = await downloadFile(url, target);
+    const size = `${(bytes / 1024).toFixed(1)} KB`;
+    console.error(`[fal] Saved: ${target} (${size})`);
+    saved.push({ path: target, size });
+  }
+  return saved;
+}
+
 // ── Input builders ──
 
 export function buildGenerateInput(opts: {
